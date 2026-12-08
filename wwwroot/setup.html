@@ -47,7 +47,7 @@ section>p.sub{margin:0 0 14px;color:var(--muted)}
 .editor h3{margin:0;font-size:14px}
 .field{display:flex;flex-direction:column;gap:5px}
 .field>label,.field>.l{color:var(--muted);font-size:12px;text-transform:uppercase;letter-spacing:.5px}
-input[type=text],input[type=search],select,textarea{background:var(--bg);border:1px solid var(--line2);border-radius:9px;padding:8px 10px;width:100%;outline:none}
+input[type=text],input[type=search],input[type=password],input[type=number],select,textarea{background:var(--bg);border:1px solid var(--line2);border-radius:9px;padding:8px 10px;width:100%;outline:none}
 input:focus,select:focus,textarea:focus{border-color:var(--accent)}
 textarea{min-height:70px;resize:vertical;font-family:ui-monospace,Consolas,monospace;font-size:13px}
 .row{display:flex;gap:8px;align-items:center}
@@ -132,6 +132,25 @@ textarea{min-height:70px;resize:vertical;font-family:ui-monospace,Consolas,monos
       <div class="card">
         <div class="field"><span class="l">Preview</span><div id="wxPreview" class="hint">–</div></div>
       </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Cameras</h2>
+    <p class="sub">Live pictures from a Dahua-compatible DVR or NVR (the kind used with gDMSS / DMSS) on your network. Anyone with the phone link can watch the cameras you tick.</p>
+    <div class="wxgrid">
+      <form class="card" id="dvrForm" autocomplete="off" style="display:flex;flex-direction:column;gap:12px">
+        <div class="row">
+          <div class="field" style="flex:1"><label for="dvrHost">DVR address</label><input type="text" id="dvrHost" placeholder="192.168.1.108" required></div>
+          <div class="field" style="width:100px"><label for="dvrPort">RTSP port</label><input type="number" id="dvrPort" min="1" max="65535" value="554" required></div>
+        </div>
+        <div class="field"><label for="dvrUser">User name</label><input type="text" id="dvrUser" autocomplete="off" required></div>
+        <div class="field"><label for="dvrPass">Password</label><input type="password" id="dvrPass" autocomplete="new-password"></div>
+        <span class="hint">The DVR's own user, not a gDMSS cloud account. A view-only user is safest. The password is encrypted for your Windows account and stays on this PC.</span>
+        <div id="dvrMsg" class="hint" role="status"></div>
+        <div class="row" style="justify-content:space-between"><button class="btn primary" id="dvrConnect" type="submit">Connect</button><button class="btn danger" id="dvrForget" type="button" hidden>Remove DVR</button></div>
+      </form>
+      <div class="card"><div class="field"><span class="l">Show on the phone</span><div id="dvrCams" class="results"></div></div></div>
     </div>
   </section>
 </main>
@@ -537,7 +556,53 @@ async function previewWeather() {
   } catch (e) { p.innerHTML = `<span class="err">${esc(e.message)}</span>`; }
 }
 
+/* ---------- cameras ---------- */
+let dvr = null, dvrTimer;
+function dvrMsg(text, cls = "hint") { $("dvrMsg").textContent = text; $("dvrMsg").className = cls; }
+function renderDvr() {
+  $("dvrHost").value = dvr.host; $("dvrPort").value = dvr.port; $("dvrUser").value = dvr.user;
+  $("dvrPass").value = ""; $("dvrPass").placeholder = dvr.hasPassword ? "Saved (leave empty to keep)" : "";
+  $("dvrForget").hidden = !dvr.hasPassword;
+  if (!dvr.ffmpeg) dvrMsg("FFmpeg is needed for video and wasn't found. Install it with: winget install Gyan.FFmpeg, or put ffmpeg.exe next to PcDash.exe.", "warn");
+  else if (dvr.error) dvrMsg(dvr.error, "err");
+  else dvrMsg(dvr.hasPassword ? "DVR saved." : "");
+  $("dvrCams").innerHTML = dvr.cameras.length
+    ? dvr.cameras.map((c, i) => `<div class="row"><input type="checkbox" style="flex:none" data-i="${i}" aria-label="Show channel ${c.channel}"${c.enabled ? " checked" : ""}><span class="hint" style="width:24px">${c.channel}</span><input type="text" data-i="${i}" maxlength="40" aria-label="Name of channel ${c.channel}" value="${esc(c.name)}"></div>`).join("")
+    : `<span class="hint">Connect to the DVR to list its cameras.</span>`;
+}
+async function loadDvr() {
+  try { dvr = await fetch(q("/api/setup/dvr")).then(r => r.json()); renderDvr(); } catch (e) { dvrMsg("Couldn't load: " + e.message, "err"); }
+}
+$("dvrForm").addEventListener("submit", async e => {
+  e.preventDefault();
+  $("dvrConnect").disabled = true; dvrMsg("Connecting and looking for cameras…");
+  try {
+    const body = { host: $("dvrHost").value, port: +$("dvrPort").value, user: $("dvrUser").value, password: $("dvrPass").value };
+    const r = await fetch(q("/api/setup/dvr"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || "HTTP " + r.status);
+    dvr = j; renderDvr();
+  } catch (err) { dvrMsg(err.message, "err"); }
+  $("dvrConnect").disabled = false;
+});
+$("dvrForget").addEventListener("click", async () => {
+  try { dvr = await fetch(q("/api/setup/dvr"), { method: "DELETE" }).then(r => r.json()); renderDvr(); } catch (e) { dvrMsg(e.message, "err"); }
+});
+$("dvrCams").addEventListener("input", e => {
+  const c = dvr.cameras[+e.target.dataset.i]; if (!c) return;
+  if (e.target.type === "checkbox") c.enabled = e.target.checked; else c.name = e.target.value;
+  clearTimeout(dvrTimer); status("Saving…");
+  dvrTimer = setTimeout(async () => {
+    try {
+      const r = await fetch(q("/api/setup/dvr/cameras"), { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(dvr.cameras) });
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      status("All changes saved", "ok");
+    } catch (err) { status("Save failed: " + err.message, "err"); }
+  }, 450);
+});
+
 load();
+loadDvr();
 </script>
 </body>
 </html>

@@ -204,6 +204,18 @@ canvas.spark{width:100%;height:clamp(22px,8vh,60px);display:block;margin-top:6px
 .cf-analog .rot{transform-origin:100px 100px;transform-box:view-box}
 .cf-analog .rot.tickish{transition:transform .22s cubic-bezier(.4,2.2,.6,1)}
 
+/* Cameras slide */
+.slide[hidden],.dots button[hidden]{display:none}
+.cams{flex:1;display:grid;gap:8px;min-height:0}
+.cam{position:relative;min-width:0;min-height:0;padding:0;border:1px solid var(--line);border-radius:12px;overflow:hidden;background:#000;color:#fff;font:inherit;cursor:pointer}
+.cam img{position:absolute;inset:0;width:100%;height:100%;object-fit:fill}
+/* The grid streams are widescreen squeezed to 704x576, so they stretch to fill the box; an enlarged camera keeps its true shape. */
+.cams.zoom .cam img{object-fit:contain}
+.cam img:not([src]){display:none}
+.cam .name{position:absolute;left:8px;bottom:8px;max-width:calc(100% - 16px);padding:2px 8px;border-radius:6px;background:#000a;font-size:clamp(11px,2.6vh,14px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cam .state{position:absolute;inset:0;display:grid;place-items:center;background:#000b;font-size:14px}
+.cam.live .state{display:none}
+
 /* dots */
 .dots{position:fixed;left:0;right:0;bottom:max(6px,env(safe-area-inset-bottom));display:flex;justify-content:center;gap:8px;pointer-events:none}
 .dots button{pointer-events:auto;width:8px;height:8px;padding:0;border:0;border-radius:99px;background:var(--faint);transition:width .2s,background .2s;cursor:pointer}
@@ -368,6 +380,20 @@ body{transform:translate(var(--sx,0px),var(--sy,0px));transition:transform 4s ea
       <div class="wx" id="wx"></div>
     </div>
   </section>
+
+  <!-- Slide 5: Cameras (only shown once a DVR is set up on the PC) -->
+  <section class="slide" data-title="Cameras" id="camSlide" hidden>
+    <header>
+      <span class="dot" id="dotCams"></span>
+      <h1>Cameras</h1>
+      <span class="spacer"></span>
+      <span class="clock num" data-clock></span>
+      <button class="iconbtn" data-awake title="Keep screen on"></button>
+      <button class="iconbtn" data-settings title="Settings"></button>
+      <button class="iconbtn" data-fs title="Fullscreen"></button>
+    </header>
+    <div class="cams" id="cams"></div>
+  </section>
 </main>
 
 <nav class="dots" id="dots"></nav>
@@ -471,11 +497,13 @@ function drawSpark(canvas, series, max) {
 }
 
 /* ---------- slides & dots ---------- */
+try { $("camSlide").hidden = localStorage.getItem("pcdash.cams") !== "1"; } catch {}
 const slidesEl = $("slides"), slides = [...document.querySelectorAll(".slide")];
 slides.forEach((s, i) => {
   const b = document.createElement("button");
   b.setAttribute("aria-label", s.dataset.title);
   b.onclick = () => goTo(i);
+  b.hidden = s.hidden;
   $("dots").appendChild(b);
 });
 const curIndex = () => Math.round(slidesEl.scrollLeft / slidesEl.clientWidth);
@@ -607,7 +635,7 @@ setInterval(() => {
   lastRotate = Date.now();
   // The deck is only for pressing buttons, so it's left out of the rotation.
   let i = curIndex();
-  do i = (i + 1) % slides.length; while (slides[i].dataset.title === "Deck");
+  do i = (i + 1) % slides.length; while (slides[i].hidden || slides[i].dataset.title === "Deck");
   lastIdx = i;
   goTo(lastIdx);
 }, 5000);
@@ -838,7 +866,7 @@ function renderDeck() {
   el.style.gridTemplateRows = `repeat(${rows}, minmax(72px, 1fr))`;
   el.innerHTML = deck.buttons.length
     ? deck.buttons.map(b => `<button class="tile" data-id="${esc(b.id)}"${b.color ? ` style="--tint:${esc(b.color)}"` : ""}>${deckIcon(b)}<span class="lbl">${esc(b.label)}</span></button>`).join("")
-    : `<div class="msg">No buttons yet. On the PC, open PC Dash → “Set up deck & weather”.</div>`;
+    : `<div class="msg">No buttons yet. On the PC, open PC Dash → “Set up deck, weather & cameras”.</div>`;
   el.querySelectorAll("img").forEach(img => img.addEventListener("error", () => {
     const fb = img.dataset.fb;
     img.outerHTML = fb ? `<span class="emoji">${esc(fb)}</span>` : `<span class="letter">${esc(img.dataset.letter)}</span>`;
@@ -863,6 +891,87 @@ $("deck").addEventListener("click", async e => {
 addEventListener("resize", () => renderDeck());
 setInterval(() => { if (!document.hidden) pollDeck(); }, 10000);
 pollDeck();
+
+/* ---------- Cameras slide ---------- */
+var cams = [], camKey = "", camZoom = null, camRun = 0, camWatching = false;
+
+async function pollCams() {
+  try {
+    const d = await api("/api/cameras");
+    const slide = $("camSlide");
+    slide.hidden = $("dots").children[slides.indexOf(slide)].hidden = !d.configured;
+    try { localStorage.setItem("pcdash.cams", d.configured ? "1" : "0"); } catch {}
+    $("dotCams").className = "dot " + (d.error ? "off" : "on");
+    const key = JSON.stringify([d.error, d.cameras]);
+    if (key !== camKey) { camKey = key; cams = d.error ? [] : d.cameras; camZoom = null; renderCams(d.error); }
+  } catch { $("dotCams").className = "dot off"; }
+}
+function renderCams(error) {
+  camRun++; // ends the loops of the previous view
+  camWatching = false;
+  const el = $("cams"), old = {};
+  el.querySelectorAll(".cam").forEach(t => old[t.dataset.ch] = t.querySelector("img"));
+  if (error) { el.style.gridTemplate = ""; el.innerHTML = `<div class="msg err">${esc(error)}</div>`; }
+  else {
+    const list = camZoom == null ? cams : cams.filter(c => c.channel === camZoom);
+    el.classList.toggle("zoom", camZoom != null);
+    const cols = Math.max(1, innerHeight > innerWidth ? (list.length > 4 ? 2 : 1) : Math.ceil(Math.sqrt(list.length)));
+    const rows = Math.max(1, Math.ceil(list.length / cols));
+    el.style.gridTemplate = `repeat(${rows}, minmax(0, 1fr)) / repeat(${cols}, minmax(0, 1fr))`;
+    el.innerHTML = list.map(c => `<button class="cam" data-ch="${c.channel}"><img alt=""><span class="state">Connecting…</span><span class="name">${esc(c.name)}</span></button>`).join("");
+    // keep the last picture (under "Connecting…") while the other stream starts
+    el.querySelectorAll(".cam").forEach(t => { const o = old[t.dataset.ch]; if (o) { t.querySelector("img").replaceWith(o); delete old[t.dataset.ch]; } });
+  }
+  Object.values(old).forEach(o => { if (o.src) URL.revokeObjectURL(o.src); });
+  watchCams();
+}
+// Pictures are only fetched while this slide is on screen; the PC stops the streams soon after.
+function watchCams() {
+  const on = !document.hidden && !$("camSlide").hidden && curIndex() === slides.indexOf($("camSlide"));
+  if (on === camWatching) return;
+  camWatching = on;
+  const run = ++camRun;
+  document.querySelectorAll("#cams .cam").forEach(t => {
+    t.classList.remove("live");
+    t.querySelector(".state").textContent = "Connecting…";
+    if (on) camLoop(t, run, camZoom != null);
+  });
+}
+async function camLoop(tile, run, hd) {
+  const img = tile.querySelector("img"), state = tile.querySelector(".state");
+  let seq = 0, last = Date.now();
+  while (run === camRun) {
+    let wait = 0;
+    try {
+      const r = await fetch(`/api/cameras/${tile.dataset.ch}/frame?hd=${hd}&after=${seq}&k=${encodeURIComponent(KEY)}`, { signal: AbortSignal.timeout?.(8000) });
+      if (r.status === 200) {
+        const url = URL.createObjectURL(await r.blob());
+        if (run !== camRun) { URL.revokeObjectURL(url); return; }
+        seq = r.headers.get("X-Seq"); last = Date.now();
+        const prev = img.src; img.src = url;
+        try { await img.decode(); } catch {}
+        if (prev) URL.revokeObjectURL(prev);
+        if (run === camRun) tile.classList.add("live");
+      } else wait = 500;
+    } catch { wait = 2000; }
+    if (run !== camRun) return;
+    // never let a frozen picture pass for a live one
+    if (Date.now() - last > 6000) { tile.classList.remove("live"); state.textContent = "No signal"; }
+    if (wait) await new Promise(r => setTimeout(r, wait));
+  }
+}
+$("cams").addEventListener("click", e => {
+  const t = e.target.closest(".cam");
+  if (!t) return;
+  camZoom = camZoom == null ? +t.dataset.ch : null;
+  renderCams();
+});
+let camPortrait = innerHeight > innerWidth;
+addEventListener("resize", () => { const p = innerHeight > innerWidth; if (p !== camPortrait) { camPortrait = p; if (cams.length) renderCams(); } });
+slidesEl.addEventListener("scroll", () => requestAnimationFrame(watchCams), { passive: true });
+document.addEventListener("visibilitychange", () => { watchCams(); if (!document.hidden) pollCams(); });
+setInterval(() => { if (!document.hidden) pollCams(); }, 10000);
+pollCams();
 
 /* ---------- Clock slide ---------- */
 var wxData = null;
@@ -966,7 +1075,7 @@ function renderWeather() {
   if (prot.wx !== "1") return;
   const w = wxData;
   if (!w) { el.innerHTML = `<div class="msg">Loading weather…</div>`; return; }
-  if (!w.configured) { el.innerHTML = `<div class="msg">No location set.<br><small>On the PC: PC Dash → “Set up deck & weather”.</small></div>`; return; }
+  if (!w.configured) { el.innerHTML = `<div class="msg">No location set.<br><small>On the PC: PC Dash → “Set up deck, weather & cameras”.</small></div>`; return; }
   if (!w.current) { el.innerHTML = `<div class="msg err">${esc(w.error || "Weather unavailable.")}</div>`; return; }
   const c = w.current, now = wmo(c.code, !c.isDay), today = w.daily?.[0];
   const days = (w.daily || []).slice(1, 4).map(d => {

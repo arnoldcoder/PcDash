@@ -55,7 +55,7 @@ public sealed class MainForm : Form
         buttons.Controls.Add(MakeButton("New key", RegenerateKey));
 
         var setupHost = new Panel { Dock = DockStyle.Top, Height = 46, Padding = new Padding(20, 8, 20, 2) };
-        var setupBtn = MakeButton("Set up deck && weather…", OpenSetup);
+        var setupBtn = MakeButton("Set up deck, weather && cameras…", OpenSetup);
         setupBtn.AutoSize = false; setupBtn.Dock = DockStyle.Fill;
         setupBtn.BackColor = Accent; setupBtn.ForeColor = Color.White; setupBtn.FlatAppearance.BorderColor = Accent;
         setupHost.Controls.Add(setupBtn);
@@ -88,7 +88,7 @@ public sealed class MainForm : Form
         var menu = new ContextMenuStrip();
         menu.Items.Add("Show QR code", null, (_, _) => ShowFromTray());
         menu.Items.Add("Open dashboard", null, (_, _) => OpenInBrowser());
-        menu.Items.Add("Set up deck && weather…", null, (_, _) => OpenSetup());
+        menu.Items.Add("Set up deck, weather && cameras…", null, (_, _) => OpenSetup());
         _autostartMenu = new ToolStripMenuItem("Start with Windows") { Checked = _autostart.Checked, CheckOnClick = true };
         _autostartMenu.CheckedChanged += (_, _) => SetAutostart(_autostartMenu.Checked);
         menu.Items.Add(_autostartMenu);

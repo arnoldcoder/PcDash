@@ -21,10 +21,16 @@ Closing the window keeps it running in the tray; right-click the tray icon → E
    send keyboard shortcuts or media keys, type text, run commands, or lock / sleep / turn off the monitor.
 4. **Clock**: big clock with optional weather (Open-Meteo). Each phone picks clock only or with weather,
    24/12-hour, seconds and date in the gear menu.
+5. **Cameras** (appears once set up): live pictures from a Dahua-compatible DVR/NVR on the same network. Tap a camera to enlarge it.
+   Needs [FFmpeg](https://ffmpeg.org) on PATH or next to `PcDash.exe` (`winget install Gyan.FFmpeg`). It runs only while the tab is open; nothing is recorded.
 
-Set up the deck and the weather location on the PC: window → **Set up deck & weather…** (or the tray menu).
+Set up the deck, weather location and cameras on the PC: window → **Set up deck, weather & cameras…** (or the tray menu).
 That page only works on the PC itself; phones can press buttons but never see or change what they do.
 Deck and weather settings: `%APPDATA%\PcDash\config.json`, app/site icons cached in `%APPDATA%\PcDash\icons`.
+
+DVR settings: `%APPDATA%\PcDash\dvr.json`, with the password encrypted for your Windows account (DPAPI). Anyone with the phone link can
+watch the enabled cameras, and the page is plain HTTP, so use it only on a network you trust. A view-only DVR user is safest.
+
 ## Build
 `dotnet publish -c Release -o publish` (needs .NET 11 SDK). The page (`wwwroot/`) is embedded in the exe.
 

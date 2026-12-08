@@ -28,6 +28,7 @@ public static class Program
         var state = new ServerState(settings);
         var config = new ConfigStore();
         var weather = new WeatherService(config);
+        using var cameras = new CameraService();
 
         WebApplication? app = null;
         Exception? lastError = null;
@@ -35,7 +36,7 @@ public static class Program
         {
             try
             {
-                app = BuildServer(port, stats, claude, state, config, weather);
+                app = BuildServer(port, stats, claude, state, config, weather, cameras);
                 app.StartAsync().GetAwaiter().GetResult();
                 state.Port = port;
                 break;
@@ -74,7 +75,7 @@ public static class Program
         _ => "",
     };
 
-    static WebApplication BuildServer(int port, StatsSampler stats, ClaudeUsageService claude, ServerState state, ConfigStore config, WeatherService weather)
+    static WebApplication BuildServer(int port, StatsSampler stats, ClaudeUsageService claude, ServerState state, ConfigStore config, WeatherService weather, CameraService cameras)
     {
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
@@ -157,7 +158,37 @@ public static class Program
         // ---- weather ----
         app.MapGet("/api/weather", async () => Results.Text((await weather.GetAsync()).ToJsonString(), "application/json"));
 
+        // ---- cameras: names and pictures only, never the DVR's address or login ----
+        app.MapGet("/api/cameras", () => Results.Json(cameras.PhoneView()));
+        app.MapGet("/api/cameras/{channel:int}/frame", async (int channel, HttpContext c, bool hd = false, long after = 0) =>
+        {
+            if (await cameras.GetFrameAsync(channel, hd, after, c.RequestAborted) is not { } f) return Results.NoContent();
+            c.Response.Headers["X-Seq"] = f.Seq.ToString();
+            return Results.Bytes(f.Jpeg, "image/jpeg");
+        });
+
         // ---- setup page and its API: only from the PC itself ----
+        app.MapGet("/api/setup/dvr", (HttpContext c) => IsLocal(c) ? Results.Json(cameras.SetupView()) : PcOnly);
+        app.MapPost("/api/setup/dvr", async (HttpContext c) =>
+        {
+            if (!IsLocal(c)) return PcOnly;
+            if (await c.Request.ReadFromJsonAsync<DvrLogin>() is not { } login) return Results.BadRequest();
+            try { await cameras.ConnectAsync(login); return Results.Json(cameras.SetupView()); }
+            catch (Exception ex) { return Results.Json(new { error = ex.Message }, statusCode: 502); }
+        });
+        app.MapPut("/api/setup/dvr/cameras", async (HttpContext c) =>
+        {
+            if (!IsLocal(c)) return PcOnly;
+            if (await c.Request.ReadFromJsonAsync<List<CameraChannel>>() is not { } list) return Results.BadRequest();
+            cameras.UpdateCameras(list);
+            return Results.Json(new { ok = true });
+        });
+        app.MapDelete("/api/setup/dvr", (HttpContext c) =>
+        {
+            if (!IsLocal(c)) return PcOnly;
+            cameras.Forget();
+            return Results.Json(cameras.SetupView());
+        });
         app.MapGet("/setup", (HttpContext c) => IsLocal(c) ? Embedded("setup.html", "text/html; charset=utf-8") : PcOnly);
         app.MapGet("/api/config", (HttpContext c) => IsLocal(c) ? Results.Json(config.Current) : PcOnly);
         app.MapPut("/api/config", async (HttpContext c) =>
